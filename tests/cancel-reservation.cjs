@@ -247,11 +247,15 @@ async function withServer(dataDir, fn, overrides = {}) {
       orders: [order],
     });
     await withServer(dataDir, async (run) => {
+      const pickup = (await (await fetch(run.base + "/api/pickup-options")).json()).options[0];
+      assert(pickup, "Cancellation concurrency test requires an available fixture pickup day");
       const reserveBody = {
         requestId: crypto.randomUUID(),
         customerName: "Isolierter Paralleltest",
         customerEmail: "parallel@example.com",
         ageConfirmed: true,
+        pickupDate: pickup.date,
+        pickupTime: pickup.timeSlots[0].time,
         items: [{ id: "aidos", qty: 2 }],
       };
       const [cancelled, reserved] = await Promise.all([
@@ -279,11 +283,15 @@ async function withServer(dataDir, fn, overrides = {}) {
       orders: [],
     });
     await withServer(dataDir, async (run) => {
+      const pickup = (await (await fetch(run.base + "/api/pickup-options")).json()).options[0];
+      assert(pickup, "Cancelled retry test requires an available fixture pickup day");
       const body = {
         requestId: crypto.randomUUID(),
         customerName: "Isolierter Retrytest",
         customerEmail: "retry@example.com",
         ageConfirmed: true,
+        pickupDate: pickup.date,
+        pickupTime: pickup.timeSlots[0].time,
         items: [{ id: "aidos", qty: 3 }],
       };
       const first = await postWithoutAuth(run, "/api/order", body);

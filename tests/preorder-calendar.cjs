@@ -24,19 +24,26 @@ for (const [now, first] of cases) check("Requested boundary " + now, () => {
   for (const option of options.filter(option => option.kind === "regular")) {
     const weekday = pickup.calendarDate(option.date).getUTCDay();
     assert([5, 6].includes(weekday));
-    assert.equal(option.timeWindow, weekday === 5 ? "13:00–16:00 Uhr" : "09:00–12:00 Uhr");
+    assert.equal(option.timeWindow, weekday === 5 ? "14:00–16:00 Uhr" : "10:00–12:00 Uhr");
+    assert.equal(option.timeSlots.length, 12);
+    assert.equal(option.timeSlots[0].time, weekday === 5 ? "14:00" : "10:00");
+    assert.deepEqual(option.timeSlots.at(-1), weekday === 5
+      ? { time: "15:50", end: "16:00", label: "15:50–16:00 Uhr" }
+      : { time: "11:50", end: "12:00", label: "11:50–12:00 Uhr" });
   }
 });
 check("Invalid dates and hard November lower bound", () => {
   assert.equal(pickup.calendarDate("2026-02-30"), null);
   assert.equal(pickup.slotForDay(new Date("2026-10-30T12:00Z")), null);
   assert.equal(pickup.slotForDay(new Date("2026-11-06T12:00Z")), null);
-  assert.equal(pickup.slotForDay(new Date("2026-11-07T12:00Z")), "09:00–12:00 Uhr");
+  assert.equal(pickup.slotForDay(new Date("2026-11-07T12:00Z")), "10:00–12:00 Uhr");
 });
 check("Daily December lead, closed days, end of season", () => {
   const options = pickup.pickupOptions(new Date("2026-12-25T10:00:00+01:00"));
   assert.deepEqual(options.map(option => option.date), ["2026-12-27", "2026-12-28", "2026-12-29", "2026-12-30", "2026-12-31"]);
   assert(options.every(option => option.kind === "daily" && option.timeWindow === "08:00–12:00 Uhr"));
+  assert(options.every(option => option.timeSlots.length === 24 && option.timeSlots[0].time === "08:00"
+    && option.timeSlots.at(-1).time === "11:50" && option.timeSlots.at(-1).end === "12:00"));
   assert.deepEqual(pickup.pickupOptions(new Date("2026-12-29T10:00:00+01:00")).map(option => option.date), ["2026-12-31"]);
   assert.deepEqual(pickup.pickupOptions(new Date("2026-12-30T00:00:00+01:00")), []);
   for (const day of ["2026-12-24", "2026-12-25", "2026-12-26", "2027-01-01"]) assert.equal(pickup.slotForDay(new Date(day + "T12:00Z")), null);
@@ -86,7 +93,7 @@ async function post(body) {
   const response = await fetch(running.base + "/api/order", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify(body) });
   return {status:response.status,body:await response.json()};
 }
-function request(date, qty = 1) { return { requestId: crypto.randomUUID(), customerName:"Isolated Buyer",customerEmail:"test@example.invalid",ageConfirmed:true,pickupDate:date,items:[{id:"shaolin-6",qty}] }; }
+function request(date, qty = 1) { return { requestId: crypto.randomUUID(), customerName:"Isolated Buyer",customerEmail:"test@example.invalid",ageConfirmed:true,pickupDate:date,pickupTime:pickup.calendarDate(date).getUTCDay()===5?"15:50":"11:50",items:[{id:"shaolin-6",qty}] }; }
 (async () => {
   await start("2026-11-04T23:59:59+01:00");
   check("Additive startup preserves historical order and other stock", () => {
@@ -108,7 +115,7 @@ function request(date, qty = 1) { return { requestId: crypto.randomUUID(), custo
   const created = await post(selectedRequest);
   check("Chosen Saturday stored consistently and price from catalog", () => {
     assert.equal(created.status,200);assert.equal(created.body.order.pickupDate,"2026-11-07");
-    assert.equal(created.body.order.pickupTimeWindow,"09:00–12:00 Uhr");assert.equal(created.body.order.abholtermin,"Samstag, 07.11.2026, 09:00–12:00 Uhr");
+    assert.equal(created.body.order.pickupTime,"11:50");assert.equal(created.body.order.pickupTimeWindow,"11:50–12:00 Uhr");assert.equal(created.body.order.abholtermin,"Samstag, 07.11.2026, 11:50–12:00 Uhr");
     assert.equal(created.body.order.items[0].price,109.9);assert.equal(created.body.order.total,219.8);
     const mails=fs.readFileSync(path.join(data,"mail.jsonl"),"utf8").trim().split("\n").map(JSON.parse);
     assert.equal(mails.length,2);assert(mails.every(mail=>mail.text.includes(created.body.order.abholtermin)));assert(mails[0].attachments[0].content.length>100);

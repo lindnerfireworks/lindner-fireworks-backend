@@ -10,8 +10,8 @@ const PICKUP_DAILY_FROM = process.env.PICKUP_DAILY_FROM || "2026-12-27";
 const PICKUP_DAILY_UNTIL = process.env.PICKUP_DAILY_UNTIL || "2026-12-31";
 const PICKUP_CLOSED = (process.env.PICKUP_CLOSED || "2026-12-24,2026-12-25,2026-12-26")
   .split(",").map(value => value.trim()).filter(Boolean);
-const SLOT_FRIDAY = "13:00–16:00 Uhr";
-const SLOT_SATURDAY = "09:00–12:00 Uhr";
+const SLOT_FRIDAY = "14:00–16:00 Uhr";
+const SLOT_SATURDAY = "10:00–12:00 Uhr";
 const SLOT_DAILY = "08:00–12:00 Uhr";
 
 function calendarDate(value) {
@@ -53,6 +53,19 @@ function addDays(date, days) {
   result.setUTCDate(result.getUTCDate() + days);
   return result;
 }
+function timeSlotsForWindow(timeWindow) {
+  const [, startHour, startMinute, endHour, endMinute] = timeWindow.match(/^(\d{2}):(\d{2})–(\d{2}):(\d{2}) Uhr$/);
+  const start = Number(startHour) * 60 + Number(startMinute);
+  const end = Number(endHour) * 60 + Number(endMinute);
+  const format = minute => `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`;
+  const slots = [];
+  for (let minute = start; minute + 10 <= end; minute += 10) {
+    const time = format(minute);
+    const slotEnd = format(minute + 10);
+    slots.push({ time, end: slotEnd, label: `${time}–${slotEnd} Uhr` });
+  }
+  return slots;
+}
 function pickupOptions(now = new Date()) {
   const today = viennaDateOnly(now);
   // Monday=0 ... Sunday=6. Thursday through Sunday move to next week.
@@ -64,7 +77,7 @@ function pickupOptions(now = new Date()) {
     date <= last; date = addDays(date, 1)) {
     const timeWindow = slotForDay(date);
     if (!timeWindow || date < (isDaily(date) ? dailyEarliest : regularFriday)) continue;
-    options.push({ date: isoDay(date), timeWindow,
+    options.push({ date: isoDay(date), timeWindow, timeSlots: timeSlotsForWindow(timeWindow),
       label: `${formatGermanDate(date)}, ${timeWindow}`, kind: isDaily(date) ? "daily" : "regular" });
   }
   return options;

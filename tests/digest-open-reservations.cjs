@@ -39,6 +39,11 @@ function loadDigest(sourcePath, orders) {
     console: { log() {} },
   };
   vm.createContext(context);
+  // Reuse the production snapshot-based time comparator in the isolated digest.
+  const sortStart = source.indexOf("function pickupTimeSortKey(");
+  const sortEnd = source.indexOf("function groupOrdersByPickup(", sortStart);
+  assert(sortStart >= 0 && sortEnd > sortStart);
+  vm.runInContext(source.slice(sortStart, sortEnd), context);
   vm.runInContext(source.slice(start, end), context);
   return { run: context.runDailyDigest, calls, writes };
 }
@@ -78,8 +83,16 @@ async function checkSource(sourcePath) {
   assert.equal(legacyResult.sent, true, "Existing reservations without a status remain open");
   assert.deepEqual(Array.from(legacy.calls[0].orders, (order) => order.id), ["legacy-open"]);
 
+  const timed = loadDigest(sourcePath, [
+    { ...base, id: "late", pickupTime: "15:50", abholtermin: "Freitag, 06.11.2026, 15:50–16:00 Uhr" },
+    { ...base, id: "early", pickupTime: "14:20", abholtermin: "Freitag, 06.11.2026, 14:20–14:30 Uhr" },
+    ...excluded,
+  ]);
+  await timed.run();
+  assert.deepEqual(Array.from(timed.calls[0].orders, order => order.id), ["early", "late"]);
+
   return { source: path.relative(path.resolve(__dirname, "../.."), sourcePath),
-    scenarios: 3, passed: true, realMailCalls: 0 };
+    scenarios: 4, passed: true, realMailCalls: 0 };
 }
 
 (async () => {

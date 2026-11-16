@@ -666,6 +666,7 @@ async function sendDailyDigest({ datumLabel, orders, adminUrl }) {
             ${escapeHtml(o.reservationNumber || "—")}
           </div>
           <div style="font-size:17px; font-weight:700; margin:2px 0;">${escapeHtml(o.customerName)}</div>
+          <div><strong>Abholtermin:</strong> ${escapeHtml(abholzeitText(o.abholtermin))}</div>
           <div style="color:#6b7086;">${tel} · ${escapeHtml(o.customerEmail)}</div>
           <div style="margin-top:8px; padding-top:8px; border-top:1px solid #e3e5f0;">
             ${artikel || "keine Artikel"}
@@ -700,6 +701,7 @@ async function sendDailyDigest({ datumLabel, orders, adminUrl }) {
       .map(
         (o) =>
           `${o.reservationNumber || "—"} | ${o.customerName} | ${o.customerPhone || "keine Nummer"}\n` +
+          `  Abholtermin: ${abholzeitText(o.abholtermin)}\n` +
           itemsListText(o.items || []) +
           `\n  Summe: ${formatPrice(Number(o.total || 0))}`
       )

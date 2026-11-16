@@ -16,9 +16,10 @@ const write = (file, value) => fs.writeFileSync(path.join(root, file), JSON.stri
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 let child;
 (async () => {
-  check('Nightshade absent from active catalog; 49 active products remain', () => {
+  check('Nightshade absent from active catalog; later additions remain active', () => {
     assert.equal(getProduct('nightshade'), undefined);
-    assert.equal(CATALOG.length, 49);
+    assert(getProduct('exodus'));
+    assert.equal(new Set(CATALOG.map(product => product.id)).size, CATALOG.length);
   });
   const seedRoot = path.join(root, 'seed-backend');
   fs.mkdirSync(path.join(seedRoot, 'src'), { recursive: true });
@@ -26,9 +27,9 @@ let child;
   const seedRun = () => spawnSync(process.execPath, [path.join(seedRoot, 'src/seedProducts.js')], { cwd: seedRoot });
   assert.equal(seedRun().status, 0);
   const seedFile = path.join(seedRoot, 'data/products.json');
-  check('Fresh seed contains 49 products, no retired product', () => {
+  check('Fresh seed contains current catalog products, no retired product', () => {
     const products = JSON.parse(fs.readFileSync(seedFile, 'utf8'));
-    assert.equal(products.length, 49);
+    assert.deepEqual(products.map(product => product.id).sort(), CATALOG.map(product => product.id).sort());
     assert(!products.some(p => p.id === 'nightshade'));
   });
   fs.writeFileSync(seedFile, '[{"id":"nightshade","stock":7}]');
@@ -71,7 +72,9 @@ let child;
   const list = await (await fetch(base + '/api/products')).json();
   check('Public API hides retired volume record; all other fields unchanged', () => assert.deepEqual(list, products.filter(p => p.id !== 'nightshade')));
   const before = ['products.json', 'orders.json', 'invoiceCounter.json'].map(read);
-  const request = items => ({ requestId: crypto.randomUUID(), customerName: 'Isolated Example', customerEmail: 'nobody@example.invalid', ageConfirmed: true, items });
+  const pickup = (await (await fetch(base + '/api/pickup-options')).json()).options[0];
+  assert(pickup, 'Catalog reservation test requires an available fixture pickup day');
+  const request = items => ({ requestId: crypto.randomUUID(), customerName: 'Isolated Example', customerEmail: 'nobody@example.invalid', ageConfirmed: true, pickupDate: pickup.date, pickupTime: pickup.timeSlots[0].time, items });
   for (const items of [[{ id: 'nightshade', qty: 1 }], [{ id: 'aidos', qty: 1 }, { id: 'nightshade', qty: 1 }]]) {
     const result = await post('/api/order', request(items));
     check(`Retired product rejected with ${items.length} cart item(s), no writes or mail`, () => {
@@ -80,7 +83,7 @@ let child;
       assert.equal(read('mail.jsonl'), '');
     });
   }
-  const pdf = await fetch(base + '/api/abholschein/' + historical.id);
+  const pdf = await fetch(base + '/api/abholschein/' + historical.id, { headers: { Authorization: 'Bearer isolated-retirement-key' } });
   const pdfBytes = Buffer.from(await pdf.arrayBuffer());
   check('Historical reservation PDF remains accessible', () => { assert.equal(pdf.status, 200); assert.equal(pdfBytes.subarray(0, 5).toString(), '%PDF-'); });
   const preview = await post('/api/admin/cancel-reservation', { id: historical.id });

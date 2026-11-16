@@ -397,6 +397,8 @@ async function dispatchReservationEmails(order) {
 //   customerEmail: "max@example.com",
 //   customerPhone: "+43 660 1234567",   // optional
 //   ageConfirmed: true,                 // Pflicht (Kategorie F2, ab 16)
+//   pickupDate: "2026-11-20",           // aus /api/pickup-options
+//   pickupTime: "14:20",               // Beginn des gewählten 10-Minuten-Fensters
 //   items: [{ id: "aidos", qty: 2 }, ...]
 // }
 //
@@ -419,6 +421,8 @@ async function handlePostOrder(req, res, { testMode = false, receivedAt = new Da
   }
   const hashPayload = {customerName, customerEmail, customerPhone, rawItems, ageConfirmed};
   if (Object.prototype.hasOwnProperty.call(body, "pickupDate")) hashPayload.pickupDate = body.pickupDate;
+  // Omit the new field entirely for legacy requests so their saved hash stays valid.
+  if (Object.prototype.hasOwnProperty.call(body, "pickupTime")) hashPayload.pickupTime = body.pickupTime;
   const requestHash = crypto.createHash("sha256").update(JSON.stringify(hashPayload)).digest("hex");
   if (!emailServiceReady({ requirePickup: true })) {
     return sendJson(res, 503, {ok: false, error: "service_not_ready"});
@@ -495,12 +499,18 @@ async function handlePostOrder(req, res, { testMode = false, receivedAt = new Da
     return sendJson(res, 409, { ok: false, error: "request_conflict" });
   }
   const options = previousOrder ? [] : pickupOptions(receivedAt);
-  const selected = body.pickupDate === undefined ? options[0] : options.find(option => option.date === body.pickupDate);
+  const selected = options.find(option => option.date === body.pickupDate);
   if (!previousOrder && !selected) {
     return sendJson(res, 400, { ok: false,
-      error: body.pickupDate !== undefined ? "invalid_pickup_date" : "no_pickup_available" });
+      error: options.length ? "invalid_pickup_date" : "no_pickup_available" });
   }
-  const abholtermin = previousOrder ? previousOrder.abholtermin : selected.label;
+  const selectedTime = selected?.timeSlots.find(slot => slot.time === body.pickupTime);
+  if (!previousOrder && !selectedTime) {
+    return sendJson(res, 400, { ok: false, error: "invalid_pickup_time",
+      message: "Bitte lade die Abholzeiten neu und wähle ein gültiges 10-Minuten-Zeitfenster für deinen Abholtag." });
+  }
+  const abholtermin = previousOrder ? previousOrder.abholtermin
+    : `${formatGermanDate(calendarDate(selected.date))}, ${selectedTime.label}`;
   const total = Math.round(items.reduce((sum, it) => sum + it.price * it.qty, 0) * 100) / 100;
   const createdAt = receivedAt;
   const transaction = await store.createReservation({
@@ -519,7 +529,8 @@ async function handlePostOrder(req, res, { testMode = false, receivedAt = new Da
     total,
     abholtermin,
     pickupDate: previousOrder ? previousOrder.pickupDate : selected.date,
-    pickupTimeWindow: previousOrder ? previousOrder.pickupTimeWindow : selected.timeWindow,
+    pickupTime: previousOrder ? previousOrder.pickupTime : selectedTime.time,
+    pickupTimeWindow: previousOrder ? previousOrder.pickupTimeWindow : selectedTime.label,
     reservationDate: createdAt.toLocaleDateString("de-AT", { timeZone: "Europe/Vienna" }),
     testMode: testMode === true,
     },
@@ -753,16 +764,30 @@ function terminSortKey(abholtermin) {
   return m ? `${m[3]}-${m[2]}-${m[1]}` : "9999-99-99";
 }
 
+function pickupTimeSortKey(order) {
+  if (/^([01]\d|2[0-3]):[0-5]\d$/.test(order.pickupTime || "")) return order.pickupTime;
+  // Historical broad time windows retain their stored start time; never recalculate them.
+  const match = String(order.pickupTimeWindow || order.abholtermin || "").match(/\b([01]\d|2[0-3]):([0-5]\d)\b/);
+  return match ? `${match[1]}:${match[2]}` : "99:99";
+}
+
+function comparePickupOrders(a, b) {
+  return terminSortKey(a.abholtermin).localeCompare(terminSortKey(b.abholtermin))
+    || pickupTimeSortKey(a).localeCompare(pickupTimeSortKey(b));
+}
+
 function groupOrdersByPickup(orders) {
   const groups = new Map();
   for (const o of orders) {
     const key = terminSortKey(o.abholtermin);
     if (!groups.has(key)) {
-      groups.set(key, { key, label: o.abholtermin || "Termin noch offen", orders: [] });
+      const date = calendarDate(key);
+      groups.set(key, { key, label: date ? formatGermanDate(date) : (o.abholtermin || "Termin noch offen"), orders: [] });
     }
     groups.get(key).orders.push(o);
   }
-  return [...groups.values()].sort((a, b) => a.key.localeCompare(b.key));
+  return [...groups.values()].sort((a, b) => a.key.localeCompare(b.key))
+    .map(group => ({ ...group, orders: group.orders.sort(comparePickupOrders) }));
 }
 
 // ---------------------------------------------------------------------------
@@ -876,7 +901,7 @@ async function runDailyDigest({ now = new Date(), force = false } = {}) {
     && (o.status || "reserved") === "reserved"
     && !o.stockRelease
     && terminSortKey(o.abholtermin) === morgenIso
-  );
+  ).sort(comparePickupOrders);
   if (orders.length === 0) {
     await writeDigestState({ lastSentFor: morgenIso });
     return { skipped: "keine_abholungen", morgenIso };
@@ -1106,6 +1131,7 @@ async function handleAdminOrders(req, res, url) {
   if (filterTag) {
     orders = orders.filter((o) => terminSortKey(o.abholtermin) === filterTag);
   }
+  orders = [...orders].sort(comparePickupOrders);
 
   // JSON statt HTML, falls jemand die Daten weiterverarbeiten will
   if (url.searchParams.get("format") === "json") {
