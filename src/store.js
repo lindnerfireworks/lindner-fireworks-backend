@@ -13,6 +13,7 @@ const fs = require("fs/promises");
 const path = require("path");
 const crypto = require("crypto");
 const os = require("os");
+const sales = require("./sales-invoices");
 
 const DATA_DIR = process.env.DATA_DIR
   ? path.resolve(process.env.DATA_DIR)
@@ -25,6 +26,7 @@ const DIGEST_STATE_FILE = path.join(DATA_DIR, "digest-state.json");
 const INQUIRIES_FILE = path.join(DATA_DIR, "inquiries.json");
 const TRANSACTION_FILE = path.join(DATA_DIR, "reservation-transaction.json");
 const LOCK_FILE = path.join(DATA_DIR, "reservation.lock");
+const SALES_LEDGER_FILE = path.join(DATA_DIR, "salesLedger.json");
 
 let queue = Promise.resolve();
 function runExclusive(fn) {
@@ -120,6 +122,7 @@ function assertJournal(journal) {
   if (!journal || journal.schemaVersion !== 1 || !journal.after) throw new Error("invalid_transaction_journal");
   if (!Array.isArray(journal.after.products) || !Array.isArray(journal.after.orders)) throw new Error("invalid_transaction_journal");
   if (!journal.after.invoiceCounter || typeof journal.after.invoiceCounter !== "object") throw new Error("invalid_transaction_journal");
+  if (journal.after.salesLedger) sales.assertLedger(journal.after.salesLedger);
 }
 
 async function applyJournal(journal, { allowFailpoints = false } = {}) {
@@ -130,6 +133,10 @@ async function applyJournal(journal, { allowFailpoints = false } = {}) {
   if (allowFailpoints) maybeFail("after_orders");
   await writeJson(INVOICE_COUNTER_FILE, journal.after.invoiceCounter);
   if (allowFailpoints) maybeFail("after_counter");
+  if (journal.after.salesLedger) {
+    await writeJson(SALES_LEDGER_FILE, journal.after.salesLedger);
+    if (allowFailpoints) maybeFail("after_sales_ledger");
+  }
   await removeFile(TRANSACTION_FILE);
 }
 
@@ -381,24 +388,26 @@ async function updateDigestState(state) {
 async function createBackupSnapshot(runtimeConfig = null) {
   return runExclusive(() => withStorageLock(async () => {
     await recoverPendingLocked();
-    const [products, orders, inquiries, invoiceCounter, stats, digestState] = await Promise.all([
+    const [products, orders, inquiries, invoiceCounter, stats, digestState, salesLedger] = await Promise.all([
       readJson(PRODUCTS_FILE, []),
       readJson(ORDERS_FILE, []),
       readJson(INQUIRIES_FILE, []),
       readJson(INVOICE_COUNTER_FILE, {}),
       readJson(STATS_FILE, {}),
       readJson(DIGEST_STATE_FILE, {}),
+      readJson(SALES_LEDGER_FILE, sales.emptyLedger()),
     ]);
     if (!runtimeConfig || typeof runtimeConfig !== "object" || Array.isArray(runtimeConfig)) {
       throw new Error("runtime_config_required");
     }
-    const data = { products, orders, inquiries, invoiceCounter, stats, digestState, runtimeConfig };
+    if (salesLedger) sales.assertLedger(salesLedger);
+    const data = { products, orders, inquiries, invoiceCounter, stats, digestState, runtimeConfig, salesLedger };
     const hashes = Object.fromEntries(Object.entries(data).map(([name, value]) => [
       name,
       crypto.createHash("sha256").update(JSON.stringify(value)).digest("hex"),
     ]));
     return {
-      schemaVersion: 3,
+      schemaVersion: 4,
       completeness: "full",
       createdAt: new Date().toISOString(),
       data,
@@ -671,6 +680,10 @@ async function setOrderStatus(id, status, when = new Date()) {
     const orders = await readJson(ORDERS_FILE, []);
     const order = orders.find((entry) => entry.id === id);
     if (!order) throw new Error("order_not_found");
+    const ledger = sales.assertLedger(await readJson(SALES_LEDGER_FILE, sales.emptyLedger()));
+    if (ledger.records.some(record => record.orderId === id && record.state === "issued")) {
+      throw new Error("issued_invoice_locked");
+    }
     if ((order.status || "reserved") === "cancelled" || order.stockRelease) {
       throw new Error("cancelled_reservation_locked");
     }
@@ -723,6 +736,129 @@ async function setOrderPacked({ id, packed, expectedVersion, when = new Date() }
   }));
 }
 
+async function getSalesBilling() {
+  return runExclusive(() => withStorageLock(async () => {
+    await recoverPendingLocked();
+    const ledger = sales.assertLedger(await readJson(SALES_LEDGER_FILE, sales.emptyLedger()));
+    return { lastNumber: ledger.lastNumber, nextNumber: ledger.lastNumber + 1,
+      firstPickupDate: ledger.firstPickupDate, records: ledger.records.map(sales.summaryRecord) };
+  }));
+}
+
+async function prepareSalesInvoices({ day, when = new Date() } = {}) {
+  if (!sales.calendarDate(day) || day < sales.FIRST_PICKUP_DATE) throw new Error("manual_invoice_period");
+  const today = sales.nowDay(when);
+  return runExclusive(() => withStorageLock(async () => {
+    await recoverPendingLocked();
+    const ledger = sales.assertLedger(await readJson(SALES_LEDGER_FILE, sales.emptyLedger()));
+    const orders = await readJson(ORDERS_FILE, []);
+    const candidates = orders.filter(order => sales.pickupDay(order) === day && sales.isUnpaidReservation(order));
+    candidates.sort((a, b) => String(a.pickupTime || a.abholtermin || "").localeCompare(String(b.pickupTime || b.abholtermin || ""))
+      || String(a.createdAt || "").localeCompare(String(b.createdAt || "")) || a.id.localeCompare(b.id));
+    if (candidates.length > 200) throw new Error("invoice_day_too_large");
+    let newCount = 0;
+    for (const order of candidates) {
+      const snapshot = sales.orderSnapshot(order), hash = sales.fingerprint(snapshot);
+      const existing = ledger.records.find(record => record.orderId === order.id);
+      if (existing) {
+        if (existing.state !== "prepared" || existing.orderFingerprint !== hash) throw new Error("invoice_order_changed");
+        continue;
+      }
+      if (day < today) throw new Error("past_invoice_day");
+      if (ledger.lastNumber >= Number.MAX_SAFE_INTEGER - 1) throw new Error("invoice_counter_exhausted");
+      const record = { ...snapshot, number: ++ledger.lastNumber, state: "prepared",
+        preparedAt: when.toISOString(), seller: sales.sellerSnapshot(), orderFingerprint: hash };
+      ledger.records.push(record); newCount += 1;
+    }
+    // Validate the entire packet before the one atomic replacement. A retry or
+    // lost PDF response cannot allocate a second number for the same order.
+    sales.assertLedger(ledger);
+    const printable = printableSalesRecords(ledger, orders, day);
+    if (!printable.length) throw new Error("no_invoices_for_day");
+    if (newCount) await writeJson(SALES_LEDGER_FILE, ledger);
+    return { ok: true, day, preparedCount: printable.length, newCount,
+      printUrl: `/api/admin/invoices/print?tag=${day}` };
+  }));
+}
+
+function printableSalesRecords(ledger, orders, day) {
+  return ledger.records.filter(record => record.plannedPickupDate === day).filter(record => {
+    if (record.state === "issued") return true;
+    const order = orders.find(order => order.id === record.orderId);
+    if (!order || !sales.isUnpaidReservation(order)) return false;
+    if (record.orderFingerprint !== sales.fingerprint(sales.orderSnapshot(order))) throw new Error("invoice_order_changed");
+    return true;
+  }).sort((a, b) => a.pickupTime.localeCompare(b.pickupTime) || a.number - b.number);
+}
+
+async function getSalesInvoicesForDay(day) {
+  if (!sales.calendarDate(day)) throw new Error("invalid_invoice_day");
+  return runExclusive(() => withStorageLock(async () => {
+    await recoverPendingLocked();
+    const ledger = sales.assertLedger(await readJson(SALES_LEDGER_FILE, sales.emptyLedger()));
+    const records = printableSalesRecords(ledger, await readJson(ORDERS_FILE, []), day);
+    if (!records.length) throw new Error("no_invoices_for_day");
+    return records;
+  }));
+}
+
+async function getSalesInvoice(id) {
+  if (!sales.UUID.test(id || "")) throw new Error("invalid_order_id");
+  return runExclusive(() => withStorageLock(async () => {
+    await recoverPendingLocked();
+    const ledger = sales.assertLedger(await readJson(SALES_LEDGER_FILE, sales.emptyLedger()));
+    const record = ledger.records.find(record => record.orderId === id);
+    if (!record) throw new Error("invoice_not_found");
+    if (record.state === "prepared") {
+      const order = (await readJson(ORDERS_FILE, [])).find(order => order.id === id);
+      if (!sales.isUnpaidReservation(order)) throw new Error("invoice_order_unavailable");
+      if (record.orderFingerprint !== sales.fingerprint(sales.orderSnapshot(order))) throw new Error("invoice_order_changed");
+    }
+    return record;
+  }));
+}
+
+async function completeSalesInvoice({ id, expectedNumber, confirm, when = new Date() } = {}) {
+  if (!sales.UUID.test(id || "") || !Number.isSafeInteger(expectedNumber) || expectedNumber <= sales.LAST_MANUAL_NUMBER
+    || confirm !== "CASH-RECEIVED") throw new Error("invalid_invoice_confirmation");
+  const deliveredOn = sales.nowDay(when);
+  return runExclusive(() => withStorageLock(async () => {
+    await recoverPendingLocked();
+    const [products, orders, invoiceCounter, ledgerValue] = await Promise.all([
+      readJson(PRODUCTS_FILE, []), readJson(ORDERS_FILE, []), readJson(INVOICE_COUNTER_FILE, {}),
+      readJson(SALES_LEDGER_FILE, sales.emptyLedger()),
+    ]);
+    const ledger = sales.assertLedger(ledgerValue);
+    const record = ledger.records.find(record => record.orderId === id);
+    if (!record) throw new Error("invoice_not_found");
+    if (record.number !== expectedNumber) throw new Error("invoice_number_conflict");
+    if (record.state === "issued") return { ok: true, alreadyIssued: true, record: sales.summaryRecord(record) };
+    const order = orders.find(order => order.id === id);
+    if (!sales.isUnpaidReservation(order)) throw new Error("invoice_order_unavailable");
+    if (record.orderFingerprint !== sales.fingerprint(sales.orderSnapshot(order))) throw new Error("invoice_order_changed");
+    const timestamp = when.toISOString();
+    const issued = { ...record, state: "issued", issuedAt: timestamp, deliveredOn,
+      paidAt: timestamp, paidCents: record.totalCents, paymentMethod: "cash" };
+    const { generateSalesInvoicePdf } = require("./sales-invoice-pdf");
+    const pdf = await generateSalesInvoicePdf([issued]);
+    if (!Buffer.isBuffer(pdf) || !pdf.subarray(0, 5).equals(Buffer.from("%PDF-"))) throw new Error("invoice_pdf_failed");
+    issued.finalPdfBase64 = pdf.toString("base64");
+    issued.finalPdfSha256 = crypto.createHash("sha256").update(pdf).digest("hex");
+    ledger.records[ledger.records.indexOf(record)] = issued;
+    // This is the only invoice action which records a sale/payment. Inventory
+    // was reserved already and must not be deducted a second time.
+    Object.assign(order, { status: "purchased", purchaseCompletedAt: timestamp,
+      salesInvoiceNumber: issued.number, updatedAt: timestamp });
+    const journal = { schemaVersion: 1, transactionId: crypto.randomUUID(), operation: "complete_sales_invoice",
+      createdAt: timestamp, after: { products, orders, invoiceCounter, salesLedger: ledger } };
+    assertJournal(journal);
+    await writeJson(TRANSACTION_FILE, journal);
+    maybeFail("after_sales_journal");
+    await applyJournal(journal, { allowFailpoints: true });
+    return { ok: true, alreadyIssued: false, record: sales.summaryRecord(issued) };
+  }));
+}
+
 module.exports = {
   DATA_DIR,
   initialize,
@@ -749,4 +885,9 @@ module.exports = {
   setOrderStatus,
   setOrderPacked,
   packingState,
+  getSalesBilling,
+  prepareSalesInvoices,
+  getSalesInvoicesForDay,
+  getSalesInvoice,
+  completeSalesInvoice,
 };

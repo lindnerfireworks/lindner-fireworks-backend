@@ -14,7 +14,7 @@ fs.writeFileSync(path.join(data,"products.json"),JSON.stringify([{id:"aidos",sto
 fs.writeFileSync(path.join(data,"orders.json"),JSON.stringify([{id:orderId,status:"reserved",customerName:"Synthetic",items:[{id:"aidos",name:"Aidos",qty:1,price:10}],total:10}]));
 const preload = path.join(temp,"no-external.cjs");
 fs.writeFileSync(preload,"global.fetch=async()=>{throw Error('External network forbidden in security test');};");
-const port=51000+Math.floor(Math.random()*3000), base=`http://127.0.0.1:${port}`, origin="https://backend.example.invalid";
+const port=31000+Math.floor(Math.random()*3000), base=`http://127.0.0.1:${port}`, origin="https://backend.example.invalid";
 const child=spawn(process.execPath,["--require",preload,path.join(root,"src/server.js")],{cwd:temp,env:{...process.env,PORT:String(port),DATA_DIR:data,ADMIN_KEY:key,RESEND_API_KEY:"",RESEND_FROM:"",OWNER_EMAIL:"",DIGEST_ENABLED:"false",PUBLIC_BASE_URL:origin,RAILWAY_SERVICE_ID:"synthetic-service"},stdio:["ignore","pipe","pipe"]});
 let logs=""; child.stdout.on("data",d=>logs+=d); child.stderr.on("data",d=>logs+=d);
 const checks=[]; function check(name,fn){fn();checks.push(name);}

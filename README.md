@@ -56,7 +56,7 @@ Keine `.env`, Zugangsdaten, privaten Kartenlinks oder echten `data/*.json` in Gi
 
 ## Administration
 
-Die neuen Admin-Endpunkte erwarten `Authorization: Bearer …`; der ältere Query-Key bleibt für die bestehenden Verwaltungsseiten vorläufig kompatibel.
+Die Verwaltung verwendet eine geschuetzte Admin-Session. Automationen verwenden `Authorization: Bearer …`. Zugangsdaten in URL-Parametern werden nicht akzeptiert.
 
 - `GET /api/admin/backup`: vollständiger Sicherungssnapshot mit Hashes.
 - `POST /api/admin/privacy-cleanup`: Vorschau standardmäßig; Ausführung nur mit der exakten Bestätigung `APPLY-PRIVACY-CLEANUP`.
@@ -91,3 +91,7 @@ Alle Tests verwenden isolierte Verzeichnisse außerhalb des produktiven Datenord
 5. Nach dem Deployment eine vollständige verschlüsselte Sicherung erstellen und in einem isolierten Ziel wiederherstellen. Erst dann gilt der Backup-Pfad als vollständig betriebsbereit.
 6. Datenschutzbereinigung zunächst als Dry-Run prüfen, Kaufstatus der Vorgänge pflegen und die Ausführung dokumentieren.
 7. Einen vorhandenen Railway-Predeploy-Befehl mit altem Seedbestand entfernen oder so absichern, dass ein Deployment niemals den aktuellen Lagerstand überschreibt.
+
+## Rechnungen seit15.12.2026
+
+Tagespakete und getrennt bestaetigte Barzahlung im privaten Adminbereich. Details, Quellen, Umstiegsgrenze19 und Schnittstellen in [INVOICES.md](INVOICES.md). Zusaetzlich zu pdfkit ist pdf-lib zum Zusammenfuehren unveraenderter Originalbelegseiten installiert. Vollbackups Schema4 enthalten das Rechnungsbuch.

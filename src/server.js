@@ -35,8 +35,10 @@ const { getProduct } = require("./catalog");
 const { pickupOptions, PICKUP_FIRST_DAY, TIME_ZONE, calendarDate, viennaDateOnly } = require("./pickup");
 const { renderOrdersPage } = require("./admin-orders-page");
 const adminAuth = require("./admin-auth");
+const { createSalesInvoiceHandler } = require("./sales-invoice-api");
 
 const PORT = process.env.PORT || 4000;
+const handleSalesInvoice = createSalesInvoiceHandler({ store, authorize: adminAuthorized, sendJson, readJsonBody });
 
 // ---------------------------------------------------------------------------
 // Verkaufsfenster
@@ -1140,7 +1142,8 @@ async function handleAdminOrders(req, res, url) {
 
   const groups = groupOrdersByPickup(orders);
   const umsatz = orders.reduce((s, o) => s + Number(o.total || 0), 0);
-  const html = renderOrdersPage(groups, { total: orders.length, umsatz, filterTag });
+  const billing = await store.getSalesBilling();
+  const html = renderOrdersPage(groups, { total: orders.length, umsatz, filterTag, billing });
 
   adminHtml(res, html);
 }
@@ -1214,7 +1217,7 @@ async function handleAdminOrderStatus(req, res, url) {
     });
   } catch (err) {
     const status = err.message === "order_not_found" ? 404
-      : ["use_cancel_reservation_endpoint", "cancelled_reservation_locked"].includes(err.message) ? 409
+      : ["use_cancel_reservation_endpoint", "cancelled_reservation_locked", "issued_invoice_locked"].includes(err.message) ? 409
         : 400;
     return sendJson(res, status, { ok: false, error: err.message });
   }
@@ -1309,6 +1312,11 @@ const server = http.createServer(async (req, res) => {
 
   try {
     const url = new URL(req.url, `http://${req.headers.host}`);
+
+    if (url.pathname.startsWith("/api/admin/invoices/")) {
+      if (!["GET", "POST"].includes(req.method)) return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+      return await handleSalesInvoice(req, res, url);
+    }
 
     if (url.pathname === "/api/admin/login" && ["GET", "POST"].includes(req.method)) return await handleAdminLogin(req, res, url);
     if (url.pathname === "/api/admin/logout" && req.method === "POST") {

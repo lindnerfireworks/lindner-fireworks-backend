@@ -25,7 +25,7 @@ const blocked = [
 ];
 function seed(dir, orders) {
   fs.mkdirSync(dir,{recursive:true});
-  const values = [ [{id:"aidos",stock:7},{id:"shaolin-6",name:"Shaolin 6",stock:3}], orders,
+  const values = [ [{id:"aidos",stock:7},{id:"shaolin-6",name:"Shaolin 6",stock:3},{id:"exodus",name:"Exodus",stock:1}], orders,
     {2026:100}, {"2026-10-13":{aidos:{view:2,cart:1}}}, {lastSentFor:"2026-10-12"}, [{id:"synthetic-inquiry",kind:"contact"}] ];
   files.forEach((file,index)=>fs.writeFileSync(path.join(dir,file),JSON.stringify(values[index],null,2)));
 }
