@@ -36,6 +36,7 @@ const { pickupOptions, PICKUP_FIRST_DAY, TIME_ZONE, calendarDate, viennaDateOnly
 const { renderOrdersPage } = require("./admin-orders-page");
 const adminAuth = require("./admin-auth");
 const { createSalesInvoiceHandler } = require("./sales-invoice-api");
+const { ORDERS_OPEN_FROM, ORDERS_OPEN_UNTIL, orderWindowStatus } = require("./order-window");
 
 const PORT = process.env.PORT || 4000;
 const handleSalesInvoice = createSalesInvoiceHandler({ store, authorize: adminAuthorized, sendJson, readJsonBody });
@@ -51,11 +52,9 @@ const handleSalesInvoice = createSalesInvoiceHandler({ store, authorize: adminAu
 // (Format JJJJ-MM-TT, Ortszeit Österreich). Beispiele:
 //   ORDERS_OPEN_FROM=2026-11-01   -> ab 1. November 2026, 00:00 Uhr
 //   ORDERS_OPEN_FROM=              -> sofort offen (leerer Wert = keine Sperre)
-// Optional lässt sich mit ORDERS_OPEN_UNTIL auch ein Ende setzen, z.B. nach
-// Silvester: ORDERS_OPEN_UNTIL=2027-01-01
+// ORDERS_OPEN_UNTIL accepts a date (Austrian midnight) or an ISO timestamp with
+// offset. Default: 31 December 2026 at 09:00 Austrian time.
 // ---------------------------------------------------------------------------
-const ORDERS_OPEN_FROM = (process.env.ORDERS_OPEN_FROM ?? "").trim();
-const ORDERS_OPEN_UNTIL = (process.env.ORDERS_OPEN_UNTIL ?? "2027-01-01").trim();
 const ORDER_TEST_KEY = (process.env.ORDER_TEST_KEY || "").trim();
 const ORDER_TEST_EMAIL = (process.env.ORDER_TEST_EMAIL || "").trim().toLowerCase();
 const ORDER_TEST_MAX_VALUE = Number(process.env.ORDER_TEST_MAX || 2);
@@ -64,38 +63,9 @@ const ORDER_TEST_MAX = Number.isInteger(ORDER_TEST_MAX_VALUE) && ORDER_TEST_MAX_
   : 0;
 const ORDER_TEST_UNTIL = (process.env.ORDER_TEST_UNTIL || "").trim();
 
-/**
- * Wandelt "2026-11-01" in einen Zeitpunkt um, der Mitternacht österreichischer
- * Zeit entspricht, mit dem jeweiligen Sommer-/Winterzeitoffset. Ungültige
- * Kalenderdaten liefern null und führen in shopStatus zu einer Sperre.
- */
-function parseViennaDate(value) {
-  if (!calendarDate(value)) return null;
-  // Derive the UTC offset for Austrian midnight, including summer time.
-  const utcMidnight = Date.parse(`${value}T00:00:00Z`);
-  const parts = new Intl.DateTimeFormat("en-GB", { timeZone: TIME_ZONE,
-    hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(utcMidnight));
-  const hours = Number(parts.find(part => part.type === "hour").value);
-  const minutes = Number(parts.find(part => part.type === "minute").value);
-  return utcMidnight - (hours * 60 + minutes) * 60000;
-}
-
 /** Ist der Shop gerade für Reservierungen offen? */
 function shopStatus(now = Date.now()) {
-  const from = parseViennaDate(ORDERS_OPEN_FROM);
-  const until = parseViennaDate(ORDERS_OPEN_UNTIL);
-
-  if ((ORDERS_OPEN_FROM && from === null) || (ORDERS_OPEN_UNTIL && until === null)) {
-    return { open: false, reason: "configuration_error" };
-  }
-
-  if (from !== null && now < from) {
-    return { open: false, reason: "not_yet", opensAt: ORDERS_OPEN_FROM };
-  }
-  if (until !== null && now >= until) {
-    return { open: false, reason: "season_over", closedSince: ORDERS_OPEN_UNTIL };
-  }
-  return { open: true, opensAt: from !== null ? ORDERS_OPEN_FROM : null };
+  return orderWindowStatus(now);
 }
 
 // Nur diese Herkünfte dürfen das Backend aufrufen. Weitere (z.B. eine eigene
@@ -1344,7 +1314,7 @@ const server = http.createServer(async (req, res) => {
       const status = shopStatus(receivedAt.valueOf());
       return sendJson(res, 200, { ok: true, serverTime: receivedAt.toISOString(),
         timeZone: TIME_ZONE, ...status, firstPickupDay: PICKUP_FIRST_DAY,
-        regularCutoff: "Mittwoch Tagesende (Europe/Vienna)", options: pickupOptions(receivedAt) });
+        regularCutoff: "Mittwoch Tagesende (Europe/Vienna)", options: status.open ? pickupOptions(receivedAt) : [] });
     }
 
     // Die Website fragt hier ab, ob der Shop schon Reservierungen annimmt,
@@ -1354,7 +1324,7 @@ const server = http.createServer(async (req, res) => {
       if (!status.open && testAccessAuthorized(req)) {
         return sendJson(res, 200, { ok: true, open: true, testMode: true, publicStatus: status });
       }
-      return sendJson(res, 200, { ok: true, ...status });
+      return sendJson(res, 200, { ok: true, serverTime: receivedAt.toISOString(), ...status });
     }
 
     if (req.method === "POST" && url.pathname === "/api/order") {

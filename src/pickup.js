@@ -1,8 +1,9 @@
 // One server-owned calendar for new reservations. Existing order appointments
 // are stored snapshots and must never be recomputed when reading/sending them.
 const TIME_ZONE = "Europe/Vienna";
+const { orderWindowStatus } = require("./order-window");
 const FIRST_ALLOWED_DAY = "2026-11-07";
-const LEAD_DAYS = Number(process.env.ORDER_LEAD_DAYS || 2);
+const LEAD_DAYS = Number(process.env.ORDER_LEAD_DAYS || 1);
 const configuredFirstDay = process.env.PICKUP_FIRST_DAY || FIRST_ALLOWED_DAY;
 const PICKUP_FIRST_DAY = configuredFirstDay < FIRST_ALLOWED_DAY ? FIRST_ALLOWED_DAY : configuredFirstDay;
 const PICKUP_LAST_DAY = process.env.PICKUP_LAST_DAY || "2026-12-31";
@@ -67,17 +68,32 @@ function timeSlotsForWindow(timeWindow) {
   return slots;
 }
 function pickupOptions(now = new Date()) {
+  if (!orderWindowStatus(now).open) return [];
   const today = viennaDateOnly(now);
+  const todayIso = isoDay(today);
+  const lastMorning = todayIso === "2026-12-31";
+  const clockParts = new Intl.DateTimeFormat("en-GB", { timeZone: TIME_ZONE, hourCycle: "h23",
+    hour: "2-digit", minute: "2-digit", second: "2-digit" }).formatToParts(now);
+  const clockPart = type => Number(clockParts.find(part => part.type === type).value);
+  const secondsToday = clockPart("hour") * 3600 + clockPart("minute") * 60 + clockPart("second") + now.getUTCMilliseconds() / 1000;
   // Monday=0 ... Sunday=6. Thursday through Sunday move to next week.
   const weekday = (today.getUTCDay() + 6) % 7;
   const regularFriday = addDays(today, 4 - weekday + (weekday >= 3 ? 7 : 0));
-  const dailyEarliest = addDays(today, LEAD_DAYS);
+  // Last-minute New Year's Eve reservations are possible until the shared
+  // 09:00 closing instant. Only pickup windows which have not started remain.
+  const dailyEarliest = lastMorning ? today : addDays(today, LEAD_DAYS);
   const options = [];
   for (let date = calendarDate(PICKUP_FIRST_DAY), last = calendarDate(PICKUP_LAST_DAY);
     date <= last; date = addDays(date, 1)) {
     const timeWindow = slotForDay(date);
     if (!timeWindow || date < (isDaily(date) ? dailyEarliest : regularFriday)) continue;
-    options.push({ date: isoDay(date), timeWindow, timeSlots: timeSlotsForWindow(timeWindow),
+    const timeSlots = timeSlotsForWindow(timeWindow).filter(slot => {
+      if (isoDay(date) !== todayIso) return true;
+      const [hour, minute] = slot.time.split(":").map(Number);
+      return hour * 3600 + minute * 60 >= secondsToday;
+    });
+    if (!timeSlots.length) continue;
+    options.push({ date: isoDay(date), timeWindow, timeSlots,
       label: `${formatGermanDate(date)}, ${timeWindow}`, kind: isDaily(date) ? "daily" : "regular" });
   }
   return options;

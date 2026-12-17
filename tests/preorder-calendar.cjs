@@ -44,8 +44,8 @@ check("Daily December lead, closed days, end of season", () => {
   assert(options.every(option => option.kind === "daily" && option.timeWindow === "08:00–12:00 Uhr"));
   assert(options.every(option => option.timeSlots.length === 24 && option.timeSlots[0].time === "08:00"
     && option.timeSlots.at(-1).time === "11:50" && option.timeSlots.at(-1).end === "12:00"));
-  assert.deepEqual(pickup.pickupOptions(new Date("2026-12-29T10:00:00+01:00")).map(option => option.date), ["2026-12-31"]);
-  assert.deepEqual(pickup.pickupOptions(new Date("2026-12-30T00:00:00+01:00")), []);
+  assert.deepEqual(pickup.pickupOptions(new Date("2026-12-29T10:00:00+01:00")).map(option => option.date), ["2026-12-30", "2026-12-31"]);
+  assert.deepEqual(pickup.pickupOptions(new Date("2026-12-30T00:00:00+01:00")).map(option => option.date), ["2026-12-31"]);
   for (const day of ["2026-12-24", "2026-12-25", "2026-12-26", "2027-01-01"]) assert.equal(pickup.slotForDay(new Date(day + "T12:00Z")), null);
 });
 for (const zone of ["UTC", "Europe/Vienna", "America/Los_Angeles", "Pacific/Auckland"]) check("Host timezone independent " + zone, () => {
